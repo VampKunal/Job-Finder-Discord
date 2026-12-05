@@ -9,31 +9,38 @@
 
 import "dotenv/config";
 import http from "http";
+
+// Global resilience handlers for network drops/transient socket errors
+process.on("unhandledRejection", (reason) => {
+  console.warn(`[Process Warning] Unhandled Rejection intercepted:`, reason?.message || reason);
+});
+
+process.on("uncaughtException", (err) => {
+  console.error(`[Process Warning] Uncaught Exception intercepted:`, err?.message || err);
+});
 import { fetchATSJobs } from "./sources/ats.js";
 import { fetchLinkedInJobs } from "./sources/linkedin.js";
 import { fetchWellfoundJobs } from "./sources/wellfound.js";
 import { fetchHNHiringJobs } from "./sources/hn_hiring.js";
-import { fetchRedditJobs } from "./sources/reddit_jobs.js";
-import { fetchIndeedRSSJobs } from "./sources/indeed_rss.js";
 import { fetchDevToJobs } from "./sources/devto_jobs.js";
 import { fetchFreshersworldJobs } from "./sources/freshersworld.js";
-import { fetchNaukriJobs } from "./sources/naukri.js";
 import { fetchIndiaAggregatorJobs } from "./sources/india_aggregators.js";
 import { fetchInternDoorJobs } from "./sources/interndoor.js";
+import { fetchUnstopJobs } from "./sources/unstop.js";
+import { fetchRemoteAPIJobs } from "./sources/remote_apis.js";
 import { runPipeline } from "./pipeline.js";
 
 // Configurable intervals via environment variables (in minutes)
-const FAST_POLL_INTERVAL_MIN = parseInt(process.env.FAST_POLL_INTERVAL_MIN || "3", 10);
+const FAST_POLL_INTERVAL_MIN = parseInt(process.env.FAST_POLL_INTERVAL_MIN || "2", 10);
 const DEEP_SCRAPE_INTERVAL_MIN = parseInt(process.env.DEEP_SCRAPE_INTERVAL_MIN || "15", 10);
 
-// ── FAST INSTANT & PRIORITY SOURCES (Career Pages, LinkedIn & Direct APIs — runs every ~3 mins) ─────
+// ── FAST INSTANT & PRIORITY SOURCES (LinkedIn #1, Unstop, ATS, InternDoor, Remote APIs — runs every ~2 mins) ─────
 const fastSources = [
-  { name: "ATS Direct (Greenhouse & Lever Career Pages)", fn: fetchATSJobs },
-  { name: "LinkedIn India (Fast Search)", fn: fetchLinkedInJobs },
+  { name: "LinkedIn India & NCR (Priority #1)", fn: fetchLinkedInJobs },
+  { name: "Unstop Jobs & Internships (JSON API)", fn: fetchUnstopJobs },
+  { name: "ATS Direct (Greenhouse, Lever & Ashby)", fn: fetchATSJobs },
   { name: "InternDoor Internships (Direct JSON)", fn: fetchInternDoorJobs },
-  { name: "Indeed India RSS", fn: fetchIndeedRSSJobs },
-  { name: "Naukri RSS", fn: fetchNaukriJobs },
-  { name: "Reddit Jobs (India/Remote)", fn: fetchRedditJobs },
+  { name: "Remote Tech APIs (Remotive/Himalayas/Jobicy/RemoteOK)", fn: fetchRemoteAPIJobs },
   { name: "Dev.to Jobs API", fn: fetchDevToJobs },
   { name: "HN Who's Hiring API", fn: fetchHNHiringJobs },
 ];

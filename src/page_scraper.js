@@ -55,15 +55,54 @@ export function scrapeWithScrapling(url, forceStealth = false) {
 }
 
 /**
+ * Fast-path LinkedIn guest job detail fetcher (~400ms, avoids login walls & Scrapling)
+ */
+async function fetchLinkedInGuestJobDetail(url) {
+  const idMatch = url.match(/-(\d+)(?:\/|\?|$)/) || url.match(/\/jobs\/view\/(\d+)/);
+  if (!idMatch) return "";
+
+  const jobId = idMatch[1];
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3500);
+
+  try {
+    const res = await fetch(`https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${jobId}`, {
+      headers: BROWSER_HEADERS,
+      signal: controller.signal
+    });
+    if (!res.ok) return "";
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    $("script, style, svg, button").remove();
+    const desc = $(".show-more-less-html__markup, .description__text").text().replace(/\s+/g, " ").trim();
+    const criteria = $(".description__job-criteria-list").text().replace(/\s+/g, " ").trim();
+    return `${desc} ${criteria}`.trim().slice(0, 3500);
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
  * Scrapes and cleans full job text from a posting URL.
- * 1. Tries ultra-fast native fetch (0ms overhead)
- * 2. If blocked (403/429/Empty/JS-SPA), falls back seamlessly to Scrapling Stealth
+ * 1. For LinkedIn, uses fast guest jobPosting API (~400ms)
+ * 2. Tries ultra-fast native fetch (3.5s timeout)
+ * 3. Only falls back to Scrapling Stealth if allowSlowFallback=true
  * @param {string} url - Target job posting URL
+ * @param {boolean} allowSlowFallback - Whether to invoke Python Scrapling fallback
  * @returns {Promise<string>} Cleaned job description text (capped at 3500 chars)
  */
-export async function scrapeJobPageText(url) {
+export async function scrapeJobPageText(url, allowSlowFallback = false) {
   if (!url || typeof url !== "string" || !url.startsWith("http")) {
     return "";
+  }
+
+  if (url.includes("linkedin.com/jobs/")) {
+    const liText = await fetchLinkedInGuestJobDetail(url);
+    if (liText && liText.length >= 80) {
+      return liText;
+    }
   }
 
   let extractedText = "";
@@ -71,7 +110,7 @@ export async function scrapeJobPageText(url) {
   // 1. Fast Native Fetch attempt
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    const timeoutId = setTimeout(() => controller.abort(), 3500);
 
     const response = await fetch(url, {
       headers: BROWSER_HEADERS,
@@ -122,8 +161,8 @@ export async function scrapeJobPageText(url) {
     // Native fetch failed / timed out, will proceed to Scrapling fallback
   }
 
-  // 2. If native fetch was empty or blocked, invoke Scrapling
-  if (!extractedText || extractedText.length < 100) {
+  // 2. If native fetch was empty or blocked, invoke Scrapling only when slow fallback is enabled
+  if (allowSlowFallback && (!extractedText || extractedText.length < 100)) {
     try {
       const scraplingResult = await scrapeWithScrapling(url);
       if (scraplingResult && scraplingResult.length >= 50) {

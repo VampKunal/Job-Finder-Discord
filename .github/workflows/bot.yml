@@ -2,7 +2,7 @@ name: Job Bot v2
 
 on:
   schedule:
-    - cron: "*/15 * * * *"        # Runs EVERY 15 MINUTES for sub-30 minute job discovery
+    - cron: "*/5 * * * *"         # Runs EVERY 5 MINUTES for near-instant job discovery
   workflow_dispatch:              # Allows manual run from GitHub UI anytime
 
 jobs:
@@ -38,6 +38,9 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MONGODB_DB_NAME: ${{ secrets.MONGODB_DB_NAME }}
           UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
           UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
           MIN_SCORE_THRESHOLD: ${{ secrets.MIN_SCORE_THRESHOLD }}

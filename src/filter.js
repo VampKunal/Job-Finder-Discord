@@ -86,20 +86,26 @@ const FOREIGN_COUNTRIES_AND_CITIES = [
   "tel aviv", "são paulo", "buenos aires", "mexico city"
 ];
 
-// ─── TARGET TECH TITLE KEYWORDS (Software, Web, Full-Stack, AI/ML) ───────────
+// ─── TARGET TECH TITLE KEYWORDS (Core + Strong + Stretch Fit) ────────────────
 // NOTE: Standalone "engineer" is intentionally NOT included to prevent non-software engineering leakage!
 const TECH_TITLE_KEYWORDS = [
+  // Tier 1: Core Strongest Fit
   "software", "developer", "software engineer", "software engineering", "software dev",
-  "frontend", "front-end", "backend", "back-end",
-  "fullstack", "full-stack", "full stack", "web dev", "web engineer", "web developer",
-  "ai ", "ai/", "ai-", "ai engineer", " ml", "ml ", "ml engineer", "machine learning",
-  "deep learning", "computer vision", "nlp", "natural language", "python", "react", "node",
-  "java", "c++", "cpp", "golang", "go developer", "rust", "typescript", "javascript",
-  "sde", "swe", "sse", "mts", "mearn", "mern", "mean stack",
-  "mobile developer", "android developer", "ios developer", "flutter", "react native",
-  "artificial intelligence", "genai", "generative ai", "llm", "rag", "prompt engineer",
-  "data engineer", "systems software", "cloud software", "application engineer",
-  "graduate engineer trainee", "engineer trainee", "developer intern", "software intern", "coding intern"
+  "fullstack", "full-stack", "full stack", "sde", "swe", "sse", "mts", "mearn", "mern", "mean stack",
+  "backend", "back-end", "node", "typescript", "javascript",
+  "forward deployed", "generative ai", "genai", "gen ai", "llm", "ai agent", "agentic",
+  "applied ai", "ai engineer", "ai ", "ai/", "ai-", "artificial intelligence",
+
+  // Tier 2: Strong Fit
+  "frontend", "front-end", "web dev", "web engineer", "web developer", "react", "next.js", "nextjs",
+  "python", "fastapi", "integration engineer", "connector engineer", "solutions engineer", "customer engineer",
+  "ai product", "rag", "retrieval", "prompt engineer", "real-time", "realtime", "websocket",
+
+  // Tier 3: Good Fit with Some Stretch
+  "cloud engineer", "aws developer", "aws engineer", "serverless", "devops", "platform engineer",
+  "microservices", "distributed systems", "security engineer", "application security",
+  "graduate engineer trainee", "engineer trainee", "software trainee", "developer intern", "software intern", "coding intern",
+  "java", "c++", "cpp", "golang", "go developer", "rust", "application engineer"
 ];
 
 // ─── UNWANTED FIELD EXCLUSIONS (Sales, Marketing, DevOps, Data Analytics, Non-Tech, Hardware) ────
@@ -116,10 +122,14 @@ const UNWANTED_FIELD_EXCLUSIONS = [
   "customer service", "customer success", "client support", "chat support", "helpdesk", "desktop support",
   "service desk", "bpo", "kpo", "back office", "data entry", "operations executive", "operations intern",
 
-  // DevOps & Infrastructure & SysAdmin (Not targeted)
-  "devops", "sre", "site reliability", "system admin", "sysadmin", "infrastructure engineer",
-  "cloud operations", "cloud architect", "network engineer", "linux administrator", "system administrator",
-  "build engineer", "release engineer", "it admin", "it coordinator", "system support",
+  // Traditional SysAdmin / IT Support / Network (DevOps/Platform/Cloud IS targeted)
+  "sre", "site reliability", "system admin", "sysadmin", "infrastructure engineer",
+  "cloud operations", "network engineer", "linux administrator", "system administrator",
+  "it admin", "it coordinator", "system support",
+
+  // Weaker Fit Excluded (Mobile, Pure Data Engineering)
+  "mobile developer", "android developer", "ios developer", "flutter developer", "react native",
+  "swift developer", "kotlin developer", "data engineer", "etl developer", "spark developer",
 
   // Data Analytics & Business Intelligence (Non-development / BI)
   "data analyst", "business intelligence", "bi analyst", "bi developer", "data analytics",
@@ -187,6 +197,8 @@ const SENIORITY_EXCLUSIONS = [
   "level ii", "level iii", " level 2", " level 3", " l5", " l6", " l7",
   "sde 2", "sde-2", "sde2", "sde 3", "sde-3", "sde3", "sde ii", "sde-ii", "sde iii", "sde-iii",
   "software engineer 2", "software engineer ii", "software engineer 3", "software engineer iii",
+  "development engineer 2", "development engineer ii", "development engineer 3", "development engineer iii",
+  "engineer ii", "engineer iii", "developer ii", "developer iii",
   "swe 2", "swe-2", "swe2", "swe 3", "swe-3", "swe3",
   "5+ years", "7+ years", "10+ years", "3-5 years", "5-7 years"
 ];
@@ -304,7 +316,8 @@ const FAKE_AND_SPAM_COMPANIES = [
 // ─── DELHI-NCR REGION MARKERS (high priority on-site/hybrid location) ────────
 export const DELHI_NCR_MARKERS = [
   "noida", "gurgaon", "gurugram", "delhi", "new delhi",
-  "greater noida", "ghaziabad", "faridabad", "delhi ncr", "delhi-ncr", "ncr"
+  "greater noida", "ghaziabad", "faridabad", "delhi ncr", "delhi-ncr", "ncr",
+  "manesar", "sonipat", "bahadurgarh"
 ];
 
 /**
@@ -517,8 +530,9 @@ export function isGhostListing(job) {
   if (job.date) {
     const postedDate = new Date(job.date);
     if (!isNaN(postedDate.getTime())) {
+      const maxAgeDays = parseInt(process.env.MAX_JOB_AGE_DAYS || "14", 10);
       const ageDays = (Date.now() - postedDate.getTime()) / (1000 * 60 * 60 * 24);
-      if (ageDays > 30) {
+      if (ageDays > maxAgeDays) {
         return true;
       }
     }

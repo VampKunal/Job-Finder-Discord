@@ -66,6 +66,36 @@ async function fetchLeverCompany(company) {
   }
 }
 
+async function fetchAshbyCompany(company) {
+  const url = `https://api.ashbyhq.com/posting-api/job-board/${company.ashby}`;
+  try {
+    const res = await fetchWithTimeout(url, {}, 6000);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+
+    return jobs
+      .filter(j => j.isListed !== false)
+      .map(j => {
+        const loc = j.isRemote
+          ? (j.location ? `${j.location} (Remote)` : "Remote")
+          : (j.location || "Remote / Unspecified");
+        return {
+          id: `ashby-${company.ashby}-${j.id}`,
+          title: j.title || "Software Role",
+          company: company.name,
+          link: j.jobUrl || j.applyUrl,
+          location: loc,
+          description: (j.descriptionPlain || (j.descriptionHtml || "").replace(/<[^>]*>?/gm, "")).slice(0, 3500),
+          date: j.publishedAt ? new Date(j.publishedAt).toISOString() : new Date().toISOString(),
+          source: `Ashby (${company.name})`
+        };
+      });
+  } catch (err) {
+    return [];
+  }
+}
+
 export async function fetchATSJobs() {
   const companies = loadCompanies();
   const tasks = [];
@@ -76,6 +106,9 @@ export async function fetchATSJobs() {
     }
     if (comp.lever) {
       tasks.push(fetchLeverCompany(comp));
+    }
+    if (comp.ashby) {
+      tasks.push(fetchAshbyCompany(comp));
     }
   }
 

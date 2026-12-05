@@ -26,12 +26,11 @@ if (process.env.GEMINI_API_KEY) {
   gemini = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 }
 
-// Active Groq models in order of priority
+// Active Groq models in order of priority (Fastest & most reliable first)
 const GROQ_MODELS = [
-  "openai/gpt-oss-120b",
-  "qwen/qwen3.8-27b",
   "openai/gpt-oss-20b",
-  "allam-2-7b"
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b"
 ];
 
 // ─── India eligibility signals ─────────────────────────────────────────
@@ -53,8 +52,8 @@ const FOREIGN_NEGATIVE = [
   "work authorization in the us", "north america only"
 ];
 
-// Unwanted field titles to penalize in heuristic scoring
-const UNWANTED_ROLE_PATTERNS = /sales|business development|\bbde\b|\bbda\b|telesales|marketing|seo|content writer|copywriter|devops|sre|site reliability|sysadmin|system admin|data analyst|data analytics|business analyst|bi analyst|power bi|tableau|it support|helpdesk|telecaller|telecalling|bpo|kpo|manual tester|qa tester|customer service|customer support|recruiter|talent acquisition/i;
+// Unwanted field & weaker-fit titles to penalize in heuristic scoring
+const UNWANTED_ROLE_PATTERNS = /sales|business development|\bbde\b|\bbda\b|telesales|marketing|seo|content writer|copywriter|sysadmin|system admin|data analyst|data analytics|business analyst|bi analyst|power bi|tableau|it support|helpdesk|telecaller|telecalling|bpo|kpo|manual tester|qa tester|customer service|customer support|recruiter|talent acquisition|mobile developer|android developer|ios developer|flutter|react native|data engineer/i;
 
 /**
  * Load all candidate profiles from the profiles/ directory
@@ -133,6 +132,38 @@ function sanitizeBestMatch(bestMatchRaw, profiles) {
     }
   }
   return "Both";
+}
+
+/**
+ * Robust JSON extraction and parser for LLM responses
+ */
+function parseAIJsonResponse(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    // 1. Strip reasoning thoughts e.g. <think>...</think>
+    let clean = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    // 2. Strip markdown code fences e.g. ```json ... ```
+    clean = clean.replace(/```json/gi, "").replace(/```/g, "").trim();
+    // 3. Extract JSON object substring
+    const firstBrace = clean.indexOf("{");
+    const lastBrace = clean.lastIndexOf("}");
+    if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+      return null;
+    }
+    const jsonSubstring = clean.substring(firstBrace, lastBrace + 1);
+    // 4. Try standard JSON.parse
+    try {
+      return JSON.parse(jsonSubstring);
+    } catch {
+      // Clean potential trailing commas before closing braces/brackets
+      const fixedJson = jsonSubstring
+        .replace(/,\s*([\}\]])/g, "$1")
+        .replace(/[\u0000-\u001F]+/g, " ");
+      return JSON.parse(fixedJson);
+    }
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -241,15 +272,21 @@ export function evaluateHeuristicScoring(job, profiles) {
       });
     }
 
-    // ── Role alignment ──────────────────────────────────────────────────
-    if (pRole.includes("full-stack") || pRole.includes("full stack")) {
-      if (/fullstack|full-stack|full stack|frontend|backend|web|react|next\.js|node/i.test(titleLower)) {
-        score += 2;
+    // ── Role alignment (Tier 1 Core -> Tier 2 Strong -> Tier 3 Stretch) ────
+    if (/full[\s-]*stack|sde|software development engineer|software engineer|backend.*(node|typescript|ts)|forward deployed|generative ai|genai|llm|ai agent|agentic|applied ai/i.test(titleLower)) {
+      score += 2.5;
+    } else if (/frontend|react|next\.js|python.*backend|fastapi|integration engineer|connector engineer|solutions engineer|customer engineer|ai product|rag|retrieval|real-time|websocket/i.test(titleLower)) {
+      score += 1.5;
+    } else if (/cloud engineer|aws|serverless|devops|platform engineer|microservices|distributed systems|security.*backend|graduate engineer trainee|trainee/i.test(titleLower)) {
+      score += 0.5;
+    } else if (pRole.includes("full-stack") || pRole.includes("full stack")) {
+      if (/web|node|software|developer/i.test(titleLower)) {
+        score += 1.5;
       }
     }
     if (pRole.includes("ai") || pRole.includes("ml") || pRole.includes("generative")) {
-      if (/ai|ml|machine learning|deep learning|computer vision|nlp|python|rag|llm|model|gen\s?ai/i.test(titleLower)) {
-        score += 2;
+      if (/ai|rag|llm|gen\s?ai|agent/i.test(titleLower)) {
+        score += 1.5;
       }
     }
 
@@ -331,11 +368,12 @@ export async function scoreJobForCandidates(job) {
     return evaluateHeuristicScoring(job, [{ name: "Kunal Rai", role: "Software Engineer", skills: ["javascript", "python"] }]);
   }
 
-  // 1. Scrape full job page content for deep semantic analysis
+  // 1. Only scrape full job page content if existing description is short or generic
   let fullContent = job.description || "";
   const pageUrl = job.link || job.url;
-  if (pageUrl) {
-    const scrapedText = await scrapeJobPageText(pageUrl);
+  const needsPageScrape = fullContent.length < 250 || fullContent.includes("Found via LinkedIn Public Jobs Search");
+  if (pageUrl && needsPageScrape) {
+    const scrapedText = await scrapeJobPageText(pageUrl, false);
     if (scrapedText && scrapedText.length > fullContent.length) {
       fullContent = scrapedText;
     }
@@ -357,13 +395,17 @@ ${profiles.map((p, idx) => `[Candidate ${idx + 1}] Name: "${p.name}", Role: "${p
 
 STRICT TARGET FIELDS & 0-EXPERIENCE EVALUATION RULES:
 1. Candidate names MUST strictly match exact profile names ("${profiles.map(p => p.name).join('", "')}").
-2. 0-EXPERIENCE / FRESHER FOCUS: High priority for jobs accepting freshers (0 exp, 0-1 yrs, 0-2 yrs, 0-3 yrs, interns, trainees, graduates, entry-level).
+2. 0-EXPERIENCE / FRESHER FOCUS: High priority for jobs accepting freshers (0 exp, 0-1 yrs, 0-2 yrs, 0-3 yrs, interns, trainees, graduates, entry-level, SDE-1).
 3. SENIORITY REJECTION: REJECT & SCORE 1-2 MAX if the job strictly requires 2+ or 3+ years of experience without entry options for freshers.
-4. TARGET FIELDS ONLY: Full-Stack / Web / Software Engineering (React, Next.js, Node.js, Express, Python, C++) OR AI/ML/GenAI Engineering (LLMs, RAG, Computer Vision, PyTorch, TensorFlow).
-5. EXCLUDE & SCORE 1-2 MAX: Sales, Business Development (BDE/BDA), Marketing, SEO, Content, Telecalling, BPO, Helpdesk, DevOps, SRE, SysAdmin, Data Analytics / BI, QA/Testing, or non-software roles.
-6. LOCATION BOOST: BOTH candidates live in Delhi-NCR. Give a STRONG SCORE BOOST (+2) for jobs in NOIDA, GURGAON / GURUGRAM, DELHI, NEW DELHI, or DELHI-NCR! (Delhi NCR Job = ${isDelhiNCR ? "YES" : "NO"})
-7. REMOTE BOOST: Give a STRONG SCORE BOOST (+1.5) for REMOTE PAID jobs! (Remote Paid Job = ${isRemotePaid ? "YES" : "NO"})
-8. FRAUD REJECT: REJECT / SCORE 0-2 MAX if the job is UNPAID, Zero Stipend, Scam, Pay-to-work, Data Entry, Experience-Letter-Only, or fake.
+4. ROLE FIT TIERS (SCORE ACCORDINGLY):
+   - CORE STRONGEST FIT (8-10): Full-Stack Developer (Intern/Fresher), SDE Intern/SDE-1, Backend Developer (Node.js/TypeScript), Forward Deployed Engineer, Generative AI / LLM Engineer, AI Agent / Agentic AI Engineer (LangGraph, CRAG, multi-agent), Applied AI Engineer.
+   - STRONG FIT (7-9): Frontend Developer (React/Next.js), Python Backend Developer (FastAPI), Integration/Connector Engineer (OAuth/SaaS), Solutions/Customer Engineer (technical demos), AI Product Engineer, RAG/Search & Retrieval Engineer, Real-Time Systems Engineer (Socket.IO/WebSockets).
+   - GOOD STRETCH FIT (6-7): Cloud Engineer / AWS Developer (Lambda, S3, IAM), Serverless Developer, DevOps / Platform Engineer (Terraform, Docker, CI/CD), Microservices / Distributed Systems Engineer (RabbitMQ, Redis), Security-minded Backend Engineer, Software Engineer Trainee / GET.
+   - WEAKER FIT / REJECT (1-3 MAX): Mobile Developer (Android/iOS/Flutter/React Native), pure Data Engineer (Spark/Airflow), traditional ML model-training-only roles without LLM/GenAI.
+   - EXCLUDE (1-2 MAX): Sales, BDE/BDA, Marketing, SEO, Content, Telecalling, BPO, Helpdesk, SysAdmin, Data Analytics/BI, Manual QA, or non-software roles.
+5. LOCATION BOOST: Candidates are in Delhi-NCR. Give a STRONG SCORE BOOST (+2) for jobs in NOIDA, DELHI, NEW DELHI, GURGAON/GURUGRAM, GREATER NOIDA, GHAZIABAD, FARIDABAD, or DELHI-NCR! (Delhi NCR Job = ${isDelhiNCR ? "YES" : "NO"})
+6. REMOTE BOOST: Give a STRONG SCORE BOOST (+1.5) for REMOTE PAID jobs! (Remote Paid Job = ${isRemotePaid ? "YES" : "NO"})
+7. FRAUD / UNPAID REJECT: REJECT / SCORE 0-2 MAX if the job is UNPAID, Zero Stipend, Scam, Pay-to-work, Data Entry, Experience-Letter-Only, or fake.
 
 Job Details:
 - Title: ${job.title}
@@ -395,18 +437,15 @@ Respond ONLY with valid JSON:
         {
           model: modelId,
           messages: [{ role: "user", content: prompt }],
-          max_tokens: 500,
+          max_tokens: 450,
           temperature: 0.1,
         },
         { signal: AbortSignal.timeout(6000) }
       );
 
       const raw = res.choices[0]?.message?.content?.trim() || "";
-      const noThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-      const match = noThink.match(/\{[\s\S]*\}/);
-      if (!match) continue;
-
-      const parsed = JSON.parse(match[0]);
+      const parsed = parseAIJsonResponse(raw);
+      if (!parsed) continue;
 
       const rawCandidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
       const sanitizedCandidates = profiles.map((p, idx) => {
@@ -449,14 +488,11 @@ Respond ONLY with valid JSON:
   // Fallback to Gemini if Groq fails
   if (gemini) {
     try {
-      const model = gemini.getGenerativeModel({ model: "gemini-3.8-flash", generationConfig: { temperature: 0.1 } });
+      const model = gemini.getGenerativeModel({ model: "gemini-3.5-flash-lite", generationConfig: { temperature: 0.1 } });
       const result = await model.generateContent(prompt);
       const raw = result.response.text().trim();
-      const noThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-      const match = noThink.match(/\{[\s\S]*\}/);
-      if (match) {
-        const parsed = JSON.parse(match[0]);
-
+      const parsed = parseAIJsonResponse(raw);
+      if (parsed) {
         const rawCandidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
         const sanitizedCandidates = profiles.map((p, idx) => {
           const rawC = rawCandidates[idx] || rawCandidates.find(c => (c.name || "").toLowerCase().includes(p.name.split(" ")[0].toLowerCase())) || {};

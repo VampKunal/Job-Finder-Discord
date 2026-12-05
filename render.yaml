@@ -9,7 +9,7 @@ services:
       - key: PORT
         value: 3000
       - key: FAST_POLL_INTERVAL_MIN
-        value: 3
+        value: 2
       - key: DEEP_SCRAPE_INTERVAL_MIN
         value: 15
       - key: MAX_JOBS_PER_RUN
