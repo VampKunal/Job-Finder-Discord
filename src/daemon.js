@@ -9,6 +9,8 @@
 
 import "dotenv/config";
 import http from "http";
+import { runSourceCycle } from "./source_cycle.js";
+import { deepSources, getFastSources } from "./source_list.js";
 
 // Global resilience handlers for network drops/transient socket errors
 process.on("unhandledRejection", (reason) => {
@@ -18,48 +20,10 @@ process.on("unhandledRejection", (reason) => {
 process.on("uncaughtException", (err) => {
   console.error(`[Process Warning] Uncaught Exception intercepted:`, err?.message || err);
 });
-import { fetchATSJobs } from "./sources/ats.js";
-import { fetchLinkedInJobs } from "./sources/linkedin.js";
-import { fetchWellfoundJobs } from "./sources/wellfound.js";
-import { fetchHNHiringJobs } from "./sources/hn_hiring.js";
-import { fetchDevToJobs } from "./sources/devto_jobs.js";
-import { fetchFreshersworldJobs } from "./sources/freshersworld.js";
-import { fetchIndiaAggregatorJobs } from "./sources/india_aggregators.js";
-import { fetchInternDoorJobs } from "./sources/interndoor.js";
-import { fetchUnstopJobs } from "./sources/unstop.js";
-import { fetchRemoteAPIJobs } from "./sources/remote_apis.js";
-import { runPipeline } from "./pipeline.js";
 
 // Configurable intervals via environment variables (in minutes)
 const FAST_POLL_INTERVAL_MIN = parseInt(process.env.FAST_POLL_INTERVAL_MIN || "2", 10);
 const DEEP_SCRAPE_INTERVAL_MIN = parseInt(process.env.DEEP_SCRAPE_INTERVAL_MIN || "15", 10);
-
-// ── FAST INSTANT & PRIORITY SOURCES (LinkedIn #1, Unstop, ATS, InternDoor, Remote APIs — runs every ~2 mins) ─────
-const fastSources = [
-  { name: "LinkedIn India & NCR (Priority #1)", fn: fetchLinkedInJobs },
-  { name: "Unstop Jobs & Internships (JSON API)", fn: fetchUnstopJobs },
-  { name: "ATS Direct (Greenhouse, Lever & Ashby)", fn: fetchATSJobs },
-  { name: "InternDoor Internships (Direct JSON)", fn: fetchInternDoorJobs },
-  { name: "Remote Tech APIs (Remotive/Himalayas/Jobicy/RemoteOK)", fn: fetchRemoteAPIJobs },
-  { name: "Dev.to Jobs API", fn: fetchDevToJobs },
-  { name: "HN Who's Hiring API", fn: fetchHNHiringJobs },
-];
-
-// ── DEEP SCRAPING SOURCES (Heavy Indian Aggregators & Social Feeds — runs every ~15 mins) ───────────
-const deepSources = [
-  { name: "India Aggregators (Shine/TimesJobs/Google)", fn: fetchIndiaAggregatorJobs },
-  { name: "Wellfound India (AngelList)", fn: fetchWellfoundJobs },
-  { name: "Freshersworld India", fn: fetchFreshersworldJobs },
-];
-
-function withTimeout(promise, ms, name) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Timeout (${ms}ms) in ${name}`)), ms)
-    )
-  ]);
-}
 
 let isFastCycleRunning = false;
 let isDeepCycleRunning = false;
@@ -95,24 +59,7 @@ async function runFastCycle() {
   }, 5 * 60 * 1000);
 
   try {
-    const fetchResults = await Promise.allSettled(
-      fastSources.map(s => withTimeout(s.fn(), 15000, s.name))
-    );
-    const rawJobs = [];
-
-    fetchResults.forEach((res, idx) => {
-      if (res.status === "fulfilled" && Array.isArray(res.value)) {
-        if (res.value.length > 0) {
-          console.log(`   └─ ✅ ${fastSources[idx].name}: ${res.value.length} jobs`);
-        }
-        rawJobs.push(...res.value);
-      } else if (res.status === "rejected") {
-        console.warn(`   └─ ⚠️ ${fastSources[idx].name}: ${res.reason?.message || res.reason}`);
-      }
-    });
-
-    console.log(`⚡ [Fast Micro-Poll] Collected ${rawJobs.length} raw jobs across ${fastSources.length} instant feeds.`);
-    await runPipeline(rawJobs, "Fast Micro-Poll");
+    await runSourceCycle(getFastSources(), "Fast Micro-Poll");
   } catch (err) {
     console.error(`⚡ [Fast Micro-Poll Error]`, err.message);
   } finally {
@@ -136,22 +83,7 @@ async function runDeepCycle() {
   }, 15 * 60 * 1000);
 
   try {
-    const fetchResults = await Promise.allSettled(
-      deepSources.map(s => withTimeout(s.fn(), 45000, s.name))
-    );
-    const rawJobs = [];
-
-    fetchResults.forEach((res, idx) => {
-      if (res.status === "fulfilled" && Array.isArray(res.value)) {
-        console.log(`   └─ ✅ ${deepSources[idx].name}: ${res.value.length} jobs`);
-        rawJobs.push(...res.value);
-      } else if (res.status === "rejected") {
-        console.warn(`   └─ ⚠️ ${deepSources[idx].name}: ${res.reason?.message || res.reason}`);
-      }
-    });
-
-    console.log(`🔍 [Deep Scrape Batch] Collected ${rawJobs.length} raw jobs across ${deepSources.length} heavy scrapers.`);
-    await runPipeline(rawJobs, "Deep Scrape Batch");
+    await runSourceCycle(deepSources, "Deep Scrape Batch");
   } catch (err) {
     console.error(`🔍 [Deep Scrape Batch Error]`, err.message);
   } finally {

@@ -3,155 +3,123 @@
  * Now includes Real-Time Freshness Badges (<1h / <24h) & Discord Relative Timestamps
  */
 
+import { getEligibilityLabel, getReportedLocation } from "./filter.js";
+import { getCompensation, getPostingTime } from "./job_facts.js";
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function pushToDiscord(job, scoreObj) {
-  const webhookUrl = process.env.DISCORD_WEBHOOK_URL;
-  if (!webhookUrl) {
-    console.warn("[Discord] DISCORD_WEBHOOK_URL is not configured. Skipping webhook push.");
-    return false;
-  }
+export function getWebhookUrl() {
+  const url = URL.parse(process.env.DISCORD_WEBHOOK_URL || "");
+  if (url?.protocol !== "https:") return null;
+  url.searchParams.set("wait", "true");
+  return url;
+}
 
-  const minScore = parseInt(process.env.MIN_SCORE_THRESHOLD || "6", 10);
-  const maxScore = scoreObj.maxScore || 0;
-
-  if (maxScore < minScore) {
-    console.log(`[Discord] Skipping "${job.title}" @ ${job.company} (Score ${maxScore} < ${minScore})`);
-    return false;
-  }
-
-  // Determine color based on highest score
-  let color = 0xff6644; // Red
-  let emoji = "🔴";
-  if (maxScore >= 8) {
-    color = 0x00cc66; // Green — excellent match
-    emoji = "🟢";
-  } else if (maxScore >= 6) {
-    color = 0xffcc00; // Yellow — good match
-    emoji = "🟡";
-  }
-
-  // Build candidate evaluation fields
-  const fields = [];
-
-  if (Array.isArray(scoreObj.candidates) && scoreObj.candidates.length > 0) {
-    scoreObj.candidates.forEach(c => {
-      const eligStr = c.remoteEligible || "Unsure";
-      const eligIcon = eligStr.includes("📍") ? "📍" :
-                       eligStr.includes("🏠💰") ? "🏠💰" :
-                       eligStr.includes("✅") ? "✅" :
-                       eligStr.includes("❌") ? "❌" : "⚠️";
-      fields.push({
-        name: `👤 ${c.name} — ${c.score}/10`,
-        value: `${eligIcon} **Status:** ${eligStr}\n🎯 **Match:** ${c.reason || "N/A"}`,
-        inline: false
-      });
-    });
-  }
-
-  // Determine India / Delhi-NCR eligibility tag for the title
-  const locLower = (job.location || "").toLowerCase();
-  const sourceLower = (job.source || "").toLowerCase();
-  let locationTag = "🌍";
-  if (/noida|gurgaon|gurugram|delhi/i.test(locLower) || /noida|gurgaon|gurugram|delhi/i.test(job.title.toLowerCase())) {
-    locationTag = "📍 Delhi-NCR";
-  } else if (/india|bangalore|bengaluru|mumbai|hyderabad|pune|chennai|kolkata/i.test(locLower)
-    || ["freshersworld", "naukri", "indeed india"].some(s => sourceLower.includes(s))) {
-    locationTag = "🇮🇳 India";
-  } else if (/worldwide|global|anywhere|remote/i.test(locLower)) {
-    locationTag = "🌐 Remote";
-  }
-
-  // Freshness calculation & Discord relative timestamp
-  let freshBadge = "";
-  let postedValue = "Recent";
-
-  if (job.date) {
-    const jobTime = new Date(job.date).getTime();
-    if (!isNaN(jobTime)) {
-      const diffMs = Date.now() - jobTime;
-      const unixSeconds = Math.floor(jobTime / 1000);
-      
-      if (diffMs <= 60 * 60 * 1000) { // Under 1 hour
-        freshBadge = "⚡ [JUST POSTED] ";
-        postedValue = `🔥 <t:${unixSeconds}:R>`;
-      } else if (diffMs <= 3 * 60 * 60 * 1000) { // Under 3 hours
-        freshBadge = "✨ [NEW] ";
-        postedValue = `⚡ <t:${unixSeconds}:R>`;
-      } else if (diffMs <= 24 * 60 * 60 * 1000) { // Under 24 hours
-        postedValue = `<t:${unixSeconds}:R>`;
-      } else {
-        postedValue = new Date(job.date).toLocaleDateString();
-      }
-    }
-  }
-
-  // Meta fields
-  if (job.stipend || job.salary) {
-    fields.push({
-      name: "💰 Stipend / Salary",
-      value: job.stipend || job.salary,
-      inline: true
-    });
-  }
-
-  fields.push(
-    { name: "📍 Location", value: job.location || "Remote", inline: true },
-    { name: "🏷️ Source", value: job.source || "Web", inline: true },
-    { name: "📅 Posted", value: postedValue, inline: true }
-  );
-
+export function buildDiscordPayload(job, score, firstSeenAt) {
+  const color = score.maxScore >= 8 ? 0x00cc66 : score.maxScore >= 6 ? 0xffcc00 : 0xff6644;
+  const candidates = Array.isArray(score.candidates) ? score.candidates : [];
   const embed = {
-    title: `${emoji} ${freshBadge}[${locationTag}] ${job.title} @ ${job.company}`,
     url: job.link,
-    description: `🎯 **Favored For:** ${scoreObj.bestMatch}\n💡 ${scoreObj.favoredReason}`,
-    color: color,
-    fields: fields,
-    footer: { text: `Job Bot v2 | India & Delhi-NCR Priority | ID: ${job.id}` },
-    timestamp: job.date ? new Date(job.date).toISOString() : new Date().toISOString()
+    description: `🎯 **Favored For:** ${score.bestMatch}\n💡 ${score.favoredReason}`,
+    color,
+    fields: candidates.map(candidate => ({
+      name: `👤 ${candidate.name} — ${candidate.score}/10`,
+      value: `🎯 **Match:** ${candidate.reason || "N/A"}`,
+      inline: false
+    })),
+    footer: { text: `Job Bot v2 | India & Delhi-NCR Priority${job.id ? ` | ID: ${job.id}` : ""}` }
   };
+  return refreshDiscordFacts(job, { embeds: [embed] }, firstSeenAt);
+}
 
+const JOB_FIELDS = new Set(["💰 Stipend / Salary", "💰 Pay", "📍 Location", "🏷️ Source", "📅 Posted", "👀 First seen"]);
+
+export function refreshDiscordFacts(job, payload, firstSeenAt) {
+  const embed = { ...payload.embeds[0] };
+  const emoji = embed.color === 0x00cc66 ? "🟢" : embed.color === 0xffcc00 ? "🟡" : "🔴";
+  const posting = getPostingTime(job);
+  const age = posting ? Date.now() - posting.timestamp : Infinity;
+  let badge = "";
+  let posted = "Unknown";
+  delete embed.timestamp;
+  if (posting?.dateOnly) {
+    posted = posting.value;
+  } else if (posting) {
+    badge = age <= 3_600_000 ? "⚡ [JUST POSTED] " : age <= 3 * 3_600_000 ? "✨ [NEW] " : "";
+    posted = `<t:${Math.floor(posting.timestamp / 1000)}:R>`;
+    embed.timestamp = posting.value;
+  }
+
+  embed.title = `${emoji} ${badge}[${getEligibilityLabel(job)}] ${job.title} @ ${job.company}`;
+  embed.fields = (embed.fields || []).filter(field => !JOB_FIELDS.has(field.name)).map(field => ({
+    ...field,
+    value: field.value.replace(/^.*\*\*Status:\*\*[^\n]*\n/, "").replace(/\. Status: [^.]+\.$/, ".")
+  }));
+  const pay = getCompensation(job);
+  if (pay.status !== "paid") embed.description = embed.description?.replace(/\s*\[🏠💰 Remote Paid\]/g, "");
+  embed.fields.push(
+    { name: "📍 Location", value: getReportedLocation(job) || getEligibilityLabel(job), inline: true },
+    { name: "🏷️ Source", value: job.source || "Web", inline: true },
+    { name: "💰 Pay", value: pay.label, inline: true },
+    { name: "📅 Posted", value: posted, inline: true }
+  );
+  const discovered = firstSeenAt && new Date(firstSeenAt).getTime();
+  if (Number.isFinite(discovered)) {
+    embed.fields.push({ name: "👀 First seen", value: `<t:${Math.floor(discovered / 1000)}:R>`, inline: true });
+  }
+  return { ...payload, embeds: [embed] };
+}
+
+async function sendOnce(webhookUrl, body) {
+  let response;
   try {
-    let res = await fetch(webhookUrl, {
+    response = await fetch(webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ embeds: [embed] })
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000)
     });
-
-    // Discord rate limit fallback: handle 429 with retry_after backoff
-    if (res.status === 429) {
-      let retryAfterMs = 2000;
-      try {
-        const rateLimitData = await res.json();
-        if (rateLimitData.retry_after) {
-          retryAfterMs = Math.ceil(rateLimitData.retry_after * 1000) + 200;
-        }
-      } catch {
-        const headerSec = res.headers.get("Retry-After");
-        if (headerSec) retryAfterMs = Math.ceil(parseFloat(headerSec) * 1000) + 200;
-      }
-      console.warn(`[Discord Rate Limit] ⚠️ HTTP 429 received. Backing off for ${retryAfterMs}ms before retrying...`);
-      await sleep(retryAfterMs);
-
-      res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ embeds: [embed] })
-      });
+  } catch (error) {
+    const code = error.cause?.code;
+    if (["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"].includes(code)) {
+      return { state: "retry", reason: code };
     }
+    return { state: "uncertain", reason: "connection ended without confirmation" };
+  }
 
-    if (!res.ok) {
-      console.error(`[Discord] Webhook push failed (HTTP ${res.status}): ${await res.text()}`);
-      return false;
+  if (response.ok) {
+    const message = await response.json().catch(() => null);
+    if (typeof message?.id === "string" && message.id) {
+      return { state: "sent", messageId: message.id };
     }
+    return { state: "uncertain", reason: "Discord did not return a message ID" };
+  }
 
-    console.log(`[Discord] ✅ Pushed: ${freshBadge}${locationTag} | ${job.title} @ ${job.company} [${scoreObj.bestMatch} | Score: ${maxScore}/10]`);
+  const reason = `HTTP ${response.status}`;
+  const retryHeader = response.headers.get("Retry-After");
+  const retryAfterMs = retryHeader === null ? NaN : Number(retryHeader) * 1000;
+  if (response.status === 429) {
+    const rateLimit = await response.json().catch(() => null);
+    const bodyDelay = Number(rateLimit?.retry_after) * 1000;
+    const delay = Math.max(Number.isFinite(bodyDelay) ? bodyDelay : 0, Number.isFinite(retryAfterMs) ? retryAfterMs : 0);
+    return { state: "retry", reason, retryAfterMs: delay > 0 ? delay : 2000 };
+  }
 
-    // Respect Discord rate limits
-    await sleep(600);
-    return true;
-  } catch (err) {
-    console.error(`[Discord] Webhook push error: ${err.message}`);
-    return false;
+  await response.body?.cancel().catch(() => {});
+  if (response.status >= 500) return { state: "retry", reason, retryAfterMs };
+  return { state: "rejected", reason };
+}
+
+export async function pushToDiscord(webhookUrl, payload) {
+  const body = JSON.stringify(payload);
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await sendOnce(webhookUrl, body);
+    if (outcome.state !== "retry") return outcome;
+
+    const delay = Math.max(250 * 2 ** (attempt - 1), outcome.retryAfterMs || 0);
+    if (attempt === 3 || delay > 3000) return { ...outcome, retryAfterMs: delay };
+    console.warn(`[Discord] ${outcome.reason}. Retrying in ${delay}ms.`);
+    await sleep(delay);
   }
 }

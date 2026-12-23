@@ -1,3 +1,5 @@
+import { normalizeSourceDate } from "../job_facts.js";
+
 /**
  * Indeed RSS Feed Fetcher v2 — India-Only (Optimized)
  */
@@ -52,9 +54,9 @@ async function fetchFeed(feed, seen) {
         title: title,
         company: item.source || item.author || "Indeed India Employer",
         link: link,
-        location: feed.location || "India",
+        location: item.location || null,
         description: description.length > 50 ? description : `${title}. Found via Indeed India RSS (${feed.label}).`,
-        date: item.pubDate ? new Date(item.pubDate).toISOString() : new Date().toISOString(),
+        postedAt: normalizeSourceDate(item.pubDate),
         source: `Indeed India (${feed.label})`
       });
     }

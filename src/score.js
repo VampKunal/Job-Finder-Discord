@@ -13,7 +13,8 @@ import Groq from "groq-sdk";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import fs from "fs";
 import path from "path";
-import { isDelhiNCRLocation, isRemotePaidJob, isFakeJob, requiresSeniorExperience } from "./filter.js";
+import { getEligibilityLabel, getIndiaEligibility, isDelhiNCRLocation, isLocationEligible, isRemoteJob, isRemotePaidJob, isFakeJob, requiresSeniorExperience } from "./filter.js";
+import { getCompensation } from "./job_facts.js";
 import { scrapeJobPageText } from "./page_scraper.js";
 
 let groq = null;
@@ -33,27 +34,16 @@ const GROQ_MODELS = [
   "qwen/qwen3.8-27b"
 ];
 
-// ─── India eligibility signals ─────────────────────────────────────────
-const INDIA_POSITIVE = [
-  "india", "bangalore", "bengaluru", "mumbai", "delhi", "hyderabad",
-  "pune", "chennai", "kolkata", "noida", "gurgaon", "gurugram",
-  "work from home", "wfh", "pan india"
-];
-
-const GLOBAL_POSITIVE = [
-  "worldwide", "anywhere", "global", "apac", "asia", "international",
-  "remote-first", "fully remote", "globally distributed"
-];
-
-const FOREIGN_NEGATIVE = [
-  "us only", "usa only", "us citizen", "green card",
-  "eu only", "uk only", "canada only", "us timezone",
-  "est timezone", "pst timezone", "must reside in us",
-  "work authorization in the us", "north america only"
-];
-
 // Unwanted field & weaker-fit titles to penalize in heuristic scoring
 const UNWANTED_ROLE_PATTERNS = /sales|business development|\bbde\b|\bbda\b|telesales|marketing|seo|content writer|copywriter|sysadmin|system admin|data analyst|data analytics|business analyst|bi analyst|power bi|tableau|it support|helpdesk|telecaller|telecalling|bpo|kpo|manual tester|qa tester|customer service|customer support|recruiter|talent acquisition|mobile developer|android developer|ios developer|flutter|react native|data engineer/i;
+const DEFAULT_PROFILE = { name: "Kunal Rai", role: "Software Engineer", skills: ["javascript", "python"] };
+const ENTRY_TITLE = /\b(?:intern(?:ship)?|fresher|graduate|junior|entry[- ]level|trainee|apprentice|sde[- ]?1)\b/i;
+const ENTRY_REQUIREMENT = /\b(?:freshers welcome|no experience required|0\s*[-–]\s*[1-3]\s*(?:years?|yrs?))\b/i;
+
+function containsTerm(text, term) {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?=$|[^a-z0-9])`, "i").test(text);
+}
 
 /**
  * Load all candidate profiles from the profiles/ directory
@@ -89,34 +79,6 @@ export function loadProfiles() {
   }
 
   return profiles;
-}
-
-/**
- * Determine India eligibility tier
- * Returns: "india-explicit" | "global-remote" | "ambiguous" | "foreign-restricted"
- */
-function getIndiaEligibility(job) {
-  const text = `${job.title} ${job.location} ${job.description}`.toLowerCase();
-  const locLower = (job.location || "").toLowerCase();
-  const sourceLower = (job.source || "").toLowerCase();
-
-  if (FOREIGN_NEGATIVE.some(r => text.includes(r))) {
-    return "foreign-restricted";
-  }
-
-  if (["freshersworld", "naukri"].some(s => sourceLower.includes(s))) {
-    return "india-explicit";
-  }
-
-  if (INDIA_POSITIVE.some(m => locLower.includes(m) || text.includes(m))) {
-    return "india-explicit";
-  }
-
-  if (GLOBAL_POSITIVE.some(m => locLower.includes(m) || text.includes(m))) {
-    return "global-remote";
-  }
-
-  return "ambiguous";
 }
 
 function sanitizeBestMatch(bestMatchRaw, profiles) {
@@ -204,40 +166,13 @@ export function evaluateHeuristicScoring(job, profiles) {
 
   const eligibility = getIndiaEligibility(job);
   const isDelhiNCR = isDelhiNCRLocation(job);
-  const isRemotePaid = isRemotePaidJob(job);
+  const isRemotePaid = isLocationEligible(job) && isRemotePaidJob(job);
 
   // Experience requirement check: If job strictly requires 2+ years of exp (without 0 exp / 0-2 yrs bound), hard cap score at 2
   const hasExpReq = requiresSeniorExperience(text);
 
-  let locationCeiling = 10;
-  let remoteLabel = "Unsure";
-
-  if (isDelhiNCR) {
-    locationCeiling = 10;
-    remoteLabel = "📍 Delhi-NCR (Priority)";
-  } else if (isRemotePaid) {
-    locationCeiling = 10;
-    remoteLabel = "🏠💰 Remote Paid (Priority)";
-  } else {
-    switch (eligibility) {
-      case "india-explicit":
-        locationCeiling = 10;
-        remoteLabel = "✅ India (Explicit)";
-        break;
-      case "global-remote":
-        locationCeiling = 9;
-        remoteLabel = "✅ Global Remote";
-        break;
-      case "ambiguous":
-        locationCeiling = 5;
-        remoteLabel = "⚠️ Ambiguous";
-        break;
-      case "foreign-restricted":
-        locationCeiling = 2;
-        remoteLabel = "❌ Foreign Restricted";
-        break;
-    }
-  }
+  let locationCeiling = { "india-explicit": 10, "global-remote": 9, ambiguous: 5, "foreign-restricted": 2 }[eligibility];
+  const remoteLabel = getEligibilityLabel(job);
 
   if (hasExpReq) {
     locationCeiling = Math.min(locationCeiling, 2);
@@ -317,13 +252,11 @@ export function evaluateHeuristicScoring(job, profiles) {
 
     const matchedStr = matchedSkills.length > 0 ? matchedSkills.slice(0, 4).join(", ") : "tech requirements";
     const projNote = matchedProjects.length > 0 ? ` (Project match: ${matchedProjects.join(", ")})` : "";
-    const locNote = isDelhiNCR ? "📍 Delhi-NCR Priority" : isRemotePaid ? "🏠💰 Remote Paid" : remoteLabel;
-
     return {
       name: p.name,
       score,
-      remoteEligible: locNote,
-      reason: `Matched: ${matchedStr}${projNote}. Status: ${locNote}.`
+      remoteEligible: remoteLabel,
+      reason: `Matched: ${matchedStr}${projNote}.`
     };
   });
 
@@ -361,17 +294,48 @@ export function evaluateHeuristicScoring(job, profiles) {
   };
 }
 
-export async function scoreJobForCandidates(job) {
-  const profiles = loadProfiles();
+function needsJobDetails(description) {
+  return description.length < 250 || description.includes("Found via LinkedIn Public Jobs Search");
+}
+
+export function scoreClearMatch(job, profiles, minScore) {
+  const description = job.description || "";
+  if (needsJobDetails(description)) return null;
+  if (!ENTRY_TITLE.test(job.title) && !ENTRY_REQUIREMENT.test(description)) return null;
+  if (getIndiaEligibility(job) !== "india-explicit") return null;
+
+  const text = `${job.title} ${description}`;
+  if (requiresSeniorExperience(text, { allowEntrySignals: false })) return null;
+  if (isRemoteJob(job) && getCompensation(job).status !== "paid") return null;
+
+  const candidates = profiles.length ? profiles : [DEFAULT_PROFILE];
+  if (candidates.some(profile => typeof profile.name !== "string" || !Array.isArray(profile.skills) ||
+    profile.skills.some(skill => typeof skill !== "string") ||
+    (profile.role && typeof profile.role !== "string"))) return null;
+  const score = evaluateHeuristicScoring(job, candidates);
+  const matches = candidates.filter((profile, index) => {
+    if (score.candidates[index].score < Math.max(8, minScore)) return false;
+    const skills = new Set(profile.skills.map(skill => skill.trim().toLowerCase()));
+    return [...skills].filter(skill => skill.length >= 2 && containsTerm(text, skill)).length >= 2;
+  });
+  if (!matches.length) return null;
+  return {
+    ...score,
+    bestMatch: matches.map(profile => profile.name).join(", "),
+    favoredReason: "The listing includes an entry-level role, an India location, and matching skills."
+  };
+}
+
+export async function scoreJobForCandidates(job, profiles = loadProfiles()) {
 
   if (profiles.length === 0) {
-    return evaluateHeuristicScoring(job, [{ name: "Kunal Rai", role: "Software Engineer", skills: ["javascript", "python"] }]);
+    return evaluateHeuristicScoring(job, [DEFAULT_PROFILE]);
   }
 
   // 1. Only scrape full job page content if existing description is short or generic
   let fullContent = job.description || "";
   const pageUrl = job.link || job.url;
-  const needsPageScrape = fullContent.length < 250 || fullContent.includes("Found via LinkedIn Public Jobs Search");
+  const needsPageScrape = needsJobDetails(fullContent);
   if (pageUrl && needsPageScrape) {
     const scrapedText = await scrapeJobPageText(pageUrl, false);
     if (scrapedText && scrapedText.length > fullContent.length) {
@@ -379,9 +343,12 @@ export async function scoreJobForCandidates(job) {
     }
   }
 
+  const enrichedJob = { ...job, description: fullContent };
+  if (!isLocationEligible(enrichedJob) || isFakeJob(enrichedJob)) {
+    return { rejected: true, maxScore: 0 };
+  }
+
   if (!groq) {
-    // Update job description in memory with full scraped content for heuristic evaluation
-    const enrichedJob = { ...job, description: fullContent };
     return evaluateHeuristicScoring(enrichedJob, profiles);
   }
 
@@ -406,11 +373,14 @@ STRICT TARGET FIELDS & 0-EXPERIENCE EVALUATION RULES:
 5. LOCATION BOOST: Candidates are in Delhi-NCR. Give a STRONG SCORE BOOST (+2) for jobs in NOIDA, DELHI, NEW DELHI, GURGAON/GURUGRAM, GREATER NOIDA, GHAZIABAD, FARIDABAD, or DELHI-NCR! (Delhi NCR Job = ${isDelhiNCR ? "YES" : "NO"})
 6. REMOTE BOOST: Give a STRONG SCORE BOOST (+1.5) for REMOTE PAID jobs! (Remote Paid Job = ${isRemotePaid ? "YES" : "NO"})
 7. FRAUD / UNPAID REJECT: REJECT / SCORE 0-2 MAX if the job is UNPAID, Zero Stipend, Scam, Pay-to-work, Data Entry, Experience-Letter-Only, or fake.
+8. Use the location eligibility and compensation provided below. Keep compensation unknown when it is undisclosed. Focus the fit reasons on experience and skills.
 
 Job Details:
 - Title: ${job.title}
 - Company: ${job.company}
 - Location: ${job.location}
+- Eligibility: ${getEligibilityLabel(job)}
+- Compensation: ${getCompensation(job).label}
 - Source: ${job.source}
 - Priority Markers: ${isDelhiNCR ? "📍 Delhi-NCR (Noida/Gurgaon/Delhi)" : ""} ${isRemotePaid ? "🏠💰 Remote Paid" : ""}
 - Full Scraped Job Content: ${fullContent.slice(0, 1200)}
@@ -423,7 +393,6 @@ Respond ONLY with valid JSON:
     {
       "name": "Exact candidate name from prompt",
       "score": 8,
-      "remoteEligible": "Yes (Delhi NCR)" OR "Yes (Remote Paid)" OR "Yes (India)" OR "No",
       "reason": "One concise sentence specifying candidate skill/project match and fresher eligibility."
     }
   ]
@@ -458,12 +427,10 @@ Respond ONLY with valid JSON:
           score = Math.min(10, score + 1);
         }
 
-        const elig = isDelhiNCR ? "📍 Delhi-NCR" : isRemotePaid ? "🏠💰 Remote Paid" : (rawC.remoteEligible || "Yes (India)");
-
         return {
           name: p.name,
           score,
-          remoteEligible: elig,
+          remoteEligible: getEligibilityLabel(job),
           reason: rawC.reason || "Evaluated by AI model."
         };
       });
@@ -504,12 +471,10 @@ Respond ONLY with valid JSON:
             score = Math.min(10, score + 1);
           }
 
-          const elig = isDelhiNCR ? "📍 Delhi-NCR" : isRemotePaid ? "🏠💰 Remote Paid" : (rawC.remoteEligible || "Yes (India)");
-
           return {
             name: p.name,
             score,
-            remoteEligible: elig,
+            remoteEligible: getEligibilityLabel(job),
             reason: rawC.reason || "Evaluated by AI model."
           };
         });
@@ -530,5 +495,5 @@ Respond ONLY with valid JSON:
     }
   }
 
-  return evaluateHeuristicScoring(job, profiles);
+  return evaluateHeuristicScoring(enrichedJob, profiles);
 }

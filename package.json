@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/daemon.js",
     "scrape": "node src/scrape.js",
-    "daemon": "node src/daemon.js"
+    "daemon": "node src/daemon.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

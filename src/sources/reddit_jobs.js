@@ -1,3 +1,5 @@
+import { normalizeSourceDate } from "../job_facts.js";
+
 /**
  * Reddit Job Subreddit Fetcher (Strict Employer Hiring Only)
  * Uses Reddit's public RSS search feeds to bypass JSON 403 bot blocks
@@ -81,9 +83,9 @@ export async function fetchRedditJobs() {
           title: title.replace(/^\[hiring\]\s*/i, "").substring(0, 150),
           company: company,
           link: rawLink,
-          location: "Remote",
+          location: null,
           description: description,
-          date: item.pubDate ? new Date(item.pubDate).toISOString() : new Date().toISOString(),
+          postedAt: normalizeSourceDate(item.pubDate),
           source: `Reddit (r/${sub})`
         });
       }

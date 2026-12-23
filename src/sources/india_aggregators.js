@@ -5,6 +5,7 @@
 
 import crypto from "crypto";
 import { fetchWithTimeout } from "../tools/fetch.js";
+import { applyListingMetadata } from "../job_facts.js";
 
 const INDIA_JOB_PAGES = [
   { url: "https://r.jina.ai/https://www.foundit.in/srp/results?searchType=personalised&query=software+intern&locations=india&experienceRanges=0~1", source: "Foundit India", location: "India" },
@@ -15,7 +16,7 @@ const INDIA_JOB_PAGES = [
   { url: "https://r.jina.ai/https://www.timesjobs.com/candidate/job-search.html?searchType=personalise&from=submit&searchTextSrc=&searchTextText=software+developer&txtKeywords=software+developer+fresher&txtLocation=noida,gurgaon,delhi&cboWorkExp1=0", source: "TimesJobs NCR", location: "Delhi NCR, India" }
 ];
 
-async function scrapeJinaPage(url, source, location) {
+async function scrapeJinaPage(url, source) {
   const jobs = [];
   const seen = new Set();
 
@@ -27,7 +28,7 @@ async function scrapeJinaPage(url, source, location) {
       }
     }, 12000);
 
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error("India aggregator HTTP " + res.status);
 
     const text = await res.text();
     const lines = text.split("\n");
@@ -66,7 +67,7 @@ async function scrapeJinaPage(url, source, location) {
         const titleClean = linkMatch[1].replace(/^[#*]+\s*/, "").replace(/\*\*/g, "").replace(/\[|\]/g, "").trim();
         if (titleClean.length < 5) continue;
 
-        const stableKey = `${source}_${titleClean}_${directLink}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const stableKey = directLink;
         if (seen.has(stableKey)) continue;
         seen.add(stableKey);
 
@@ -77,12 +78,12 @@ async function scrapeJinaPage(url, source, location) {
           title: titleClean.substring(0, 150),
           company: `${source} Listing`,
           link: directLink,
-          location: location,
+          location: null,
           description: "",
-          date: new Date().toISOString(),
+          postedAt: null,
           source: source
         };
-      } else if (currentJob && trimmed.length > 15) {
+      } else if (currentJob && !applyListingMetadata(currentJob, trimmed) && trimmed.length > 15) {
         if (/^at\s|^company:\s|^employer:\s/i.test(trimmed)) {
           currentJob.company = trimmed.replace(/^(at|company:|employer:)\s*/i, "").trim();
         } else {
@@ -94,16 +95,20 @@ async function scrapeJinaPage(url, source, location) {
     if (currentJob && currentJob.title && currentJob.link && currentJob.description.length > 30) {
       jobs.push(currentJob);
     }
-  } catch (e) {
-    console.warn(`[${source}] Jina scrape failed: ${e.message}`);
+  } catch (error) {
+    throw error;
   }
 
   return jobs;
 }
 
+export const indiaAggregatorSources = INDIA_JOB_PAGES.map(page => ({
+  name: page.source,
+  fn: () => scrapeJinaPage(page.url, page.source)
+}));
+
 export async function fetchIndiaAggregatorJobs() {
-  const tasks = INDIA_JOB_PAGES.map(p => scrapeJinaPage(p.url, p.source, p.location));
-  const results = await Promise.allSettled(tasks);
+  const results = await Promise.allSettled(indiaAggregatorSources.map(source => source.fn()));
   const allJobs = [];
 
   for (const result of results) {

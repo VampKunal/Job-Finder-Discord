@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { fetchWithTimeout } from "../tools/fetch.js";
+import { applyListingMetadata } from "../job_facts.js";
 
 const FRESHERSWORLD_URLS = [
   { url: "https://r.jina.ai/https://www.freshersworld.com/jobs/category/it-software-jobs", location: "India" },
@@ -11,13 +12,14 @@ const FRESHERSWORLD_URLS = [
 export async function fetchFreshersworldJobs() {
   const jobs = [];
   const seen = new Set();
+  const failures = [];
 
   for (const item of FRESHERSWORLD_URLS) {
     try {
       const res = await fetchWithTimeout(item.url, {
         headers: { "User-Agent": "Mozilla/5.0 JobBot/1.0", "X-Return-Format": "markdown" }
       }, 12000);
-      if (!res.ok) continue;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       const lines = text.split("\n");
       let cur = null;
@@ -40,7 +42,7 @@ export async function fetchFreshersworldJobs() {
             continue;
           }
 
-          const key = `freshersworld_${title}_${directLink}`.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const key = directLink;
           if (seen.has(key)) continue;
           seen.add(key);
 
@@ -50,20 +52,22 @@ export async function fetchFreshersworldJobs() {
             title: title.substring(0, 150), 
             company: "Freshersworld Listing", 
             link: directLink, 
-            location: item.location, 
+            location: null,
             description: "", 
-            date: new Date().toISOString(), 
+            postedAt: null,
             source: `Freshersworld (${item.location})` 
           };
-        } else if (cur && t.length > 15) {
+        } else if (cur && !applyListingMetadata(cur, t) && t.length > 15) {
           cur.description += ` ${t}`;
         }
       }
       if (cur && cur.title && cur.link && cur.description.length > 30) jobs.push(cur);
     } catch (e) {
-      console.error(`[Freshersworld Error] ${e.message}`);
+      failures.push(`${item.location}: ${e.message}`);
     }
   }
 
-  return jobs.slice(0, 60);
+  const results = jobs.slice(0, 60);
+  if (failures.length) throw Object.assign(new Error(failures.join("; ")), { partialJobs: results });
+  return results;
 }

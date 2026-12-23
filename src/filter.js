@@ -13,32 +13,19 @@
  * - Fake / Scam / Unpaid / Experience-Letter-Only positions / Job seeker posts / Aggregator Search Pages
  */
 
-// ─── INDIA-SPECIFIC SOURCES (trusted Indian platforms) ──────────────────────
-const INDIA_SOURCES = [
-  "freshersworld", "naukri", "indeed india"
-];
+import { getCompensation, getPostingTime } from "./job_facts.js";
 
 // ─── INDIAN CITIES & TECH HUBS ───────────────────────────────────────────────
 const INDIA_LOCATION_MARKERS = [
   "india", "bangalore", "bengaluru", "delhi", "new delhi", "noida", "greater noida",
-  "gurgaon", "gurugram", "faridabad", "ghaziabad", "ncr", "delhi-ncr", "delhi ncr",
+  "gurgaon", "gurugram", "faridabad", "ghaziabad", "delhi-ncr", "delhi ncr",
   "mumbai", "navi mumbai", "thane", "pune", "hyderabad", "secunderabad", "chennai",
   "kolkata", "ahmedabad", "gandhinagar", "jaipur", "chandigarh", "mohali", "panchkula",
   "lucknow", "kanpur", "kochi", "cochin", "thiruvananthapuram", "trivandrum", "indore",
   "bhopal", "coimbatore", "nagpur", "surat", "vadodara", "mysore", "mysuru", "bhubaneswar",
   "visakhapatnam", "vizag", "patna", "ranchi", "guwahati", "dehradun", "karnataka",
   "maharashtra", "telangana", "tamil nadu", "uttar pradesh", "haryana", "kerala",
-  "gujarat", "rajasthan", "west bengal", "work from home", "wfh", "pan india",
-  "anywhere in india", "remote (india)", "remote - india", "india (remote)"
-];
-
-// ─── GLOBAL REMOTE MARKERS (allow India candidates) ──────────────────────────
-const GLOBAL_REMOTE_MARKERS = [
-  "worldwide", "anywhere", "global", "remote - global",
-  "remote worldwide", "remote - worldwide", "remote (global)",
-  "remote - anywhere", "all countries", "international",
-  "remote (worldwide)", "globally distributed", "fully remote",
-  "remote first", "remote-first", "apac", "asia", "asia pacific"
+  "gujarat", "rajasthan", "west bengal", "manesar", "sonipat", "bahadurgarh"
 ];
 
 // ─── EXPLICIT FOREIGN RESTRICTIONS (instant reject even if "remote") ─────────
@@ -54,9 +41,7 @@ const FOREIGN_ONLY_RESTRICTIONS = [
   "us work authorization required", "uk work authorization",
   "eu work authorization", "right to work in the uk",
   "recht zu arbeiten", "arbeitsgenehmigung",
-  "americas only", "emea only", "us-based", "uk-based", "eu-based",
-  "based in the us", "based in the uk", "based in europe",
-  "located in the us", "located in the uk", "residents of the us",
+  "americas only", "emea only", "residents of the us",
   "us residents only", "canadian residents", "european residents"
 ];
 
@@ -69,7 +54,7 @@ const FOREIGN_COUNTRIES_AND_CITIES = [
   "italy", "new zealand", "philippines", "nigeria", "kenya", "south africa", "taiwan", "china",
   "hong kong", "south korea", "norway", "denmark", "finland", "belgium", "austria", "portugal",
   "czech", "romania", "hungary", "bulgaria", "colombia", "argentina", "chile", "vietnam", "thailand",
-  "indonesia", "malaysia", "uae", "dubai", "abu dhabi", "saudi arabia", "qatar", "egypt",
+  "indonesia", "malaysia", "uae", "dubai", "abu dhabi", "saudi arabia", "qatar", "egypt", "pakistan",
 
   // Major Foreign Cities & Tech Metros
   "san francisco", "new york", "nyc", "austin", "seattle", "chicago", "boston",
@@ -208,24 +193,25 @@ const SENIORITY_EXCLUSIONS = [
  * Explicitly ALLOWS 0 exp / 0-1 / 0-2 / 0-3 yrs / freshers / interns / entry-level / graduates.
  * REJECTS positions that strictly require 2+ or 3+ years of experience (without 0-1/0-2 lower bound).
  */
-export function requiresSeniorExperience(text) {
+export function requiresSeniorExperience(text, { allowEntrySignals = true } = {}) {
   if (!text) return false;
   const textLower = text.toLowerCase();
 
   // 1. Explicitly ALLOW 0 exp, 0-1 yr, 0-2 yrs, 0-3 yrs, 1-2 yrs, freshers, interns, entry-level, graduates, trainees
-  if (
+  if (allowEntrySignals && (
     /\b0\s*(?:-|to|\+)\s*[1-3]\s*(?:years?|yrs?|yoe)\b/i.test(textLower) ||
     /\b1\s*(?:-|to)\s*2\s*(?:years?|yrs?|yoe)\b/i.test(textLower) ||
     /\b(?:0|zero|no)\s*(?:years?|yrs?|yoe|exp|experience)\b/i.test(textLower) ||
     /\b(fresher|freshers|intern|internship|trainee|apprentice|entry-level|entry level|new grad|campus hire|graduate)\b/i.test(textLower)
-  ) {
+  )) {
     return false; // Valid for 0 exp / fresher
   }
 
   // 2. REJECT if text explicitly requires 2+ years, 3+ years, 2-5 years, 3-5 years, or min 2+ years without 0 bound
   const seniorExpRegex = /\b(?:[2-9]|\d{2})\s*\+\s*(?:years?|yrs?|yoe)\b|\b(?:[2-9]|\d{2})\s*(?:-|to)\s*(?:[3-9]|\d{2})\s*(?:years?|yrs?|yoe)\b|\b(?:minimum|at least|requires?|with)\s+(?:[2-9]|\d{2})\+?\s*(?:years?|yrs?|yoe)\b|\b(?:[2-9]|\d{2})\s*(?:years?|yrs?|yoe)\s+(?:of\s+)?experience\b/i;
 
-  return seniorExpRegex.test(textLower);
+  const requirements = allowEntrySignals ? textLower : textLower.replace(/\b[01]\s*(?:[-–]|to)\s*[1-3]\s*(?:years?|yrs?|yoe)(?:\s+(?:of\s+)?experience)?\b/g, "");
+  return seniorExpRegex.test(requirements);
 }
 
 // ─── FRESHER / INTERN BOOST SIGNALS ─────────────────────────────────────────
@@ -240,14 +226,8 @@ const FRESHER_BOOST_KEYWORDS = [
 
 // ─── FAKE / SCAM / UNPAID EXCLUSION MARKERS ────────────────────────────────
 const FAKE_AND_UNPAID_MARKERS = [
-  // Unpaid / Zero stipend traps
-  "unpaid", "un-paid", "non-paid", "non paid", "un paid",
-  "0 stipend", "zero stipend", "no stipend", "without stipend", "free internship",
-  "volunteer", "no salary", "zero salary", "0 salary", "no pay", "zero pay", "without pay",
-  "stipend: 0", "stipend - 0", "stipend : 0", "stipend: rs 0", "stipend - rs 0", "stipend : rs 0",
-  "stipend: rs. 0", "stipend : rs. 0", "stipend: inr 0", "stipend : inr 0", "stipend: ₹0", "stipend : ₹0",
-  "stipend ₹ 0", "stipend: nil", "stipend: null", "stipend: none", "stipend: unpaid", "stipend - unpaid",
-  "stipend: na", "stipend: n/a", "stipend: not provided", "0 /month", "₹0/month", "inr 0/month",
+  // Explicitly non-salaried or incentive-only listings
+  "without stipend", "free internship", "volunteer role", "volunteer position", "without pay",
   "performance based stipend only", "stipend: performance based", "stipend: performance-based",
   "commission only", "100% commission", "incentive only", "incentives only", "incentive based only",
   "pay per lead", "pay per sale", "unpaid internship", "ta/da only", "travel allowance only",
@@ -320,6 +300,102 @@ export const DELHI_NCR_MARKERS = [
   "manesar", "sonipat", "bahadurgarh"
 ];
 
+function locationWords(words) {
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${words.map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?=$|[^\\p{L}\\p{N}])`, "iu");
+}
+
+const INDIA_LOCATION = locationWords(INDIA_LOCATION_MARKERS);
+const NCR_LOCATION = locationWords(DELHI_NCR_MARKERS);
+const FOREIGN_LOCATION = locationWords([...FOREIGN_COUNTRIES_AND_CITIES, "us", "eu"]);
+const FOREIGN_RESTRICTION = locationWords(FOREIGN_ONLY_RESTRICTIONS);
+const US_STATE = /,\s*(?:ca|ny|tx|wa|ma|il|fl|nc|ga|co|pa|va|oh|nj|mi|az|or|ut|md|dc|mo|mn|in|tn|wi|ct)\b/i;
+const INDIA_EXCLUSION = /\b(?:except|excluding|excludes?|outside)\s+(?:of\s+)?india\b|\bindia\s+(?:is\s+)?excluded\b|\bnot\s+(?:open|available|eligible)\s+(?:to|in|for)\s+(?:applicants\s+(?:in|from)\s+)?india\b/i;
+const INDIA_REMOTE = /\b(?:remote(?:ly)?|work from home)\s+(?:from|within|in)\s+india\b|\b(?:candidates?|applicants?)\s+(?:(?:must|may|can)\s+be\s+)?(?:based|located)\s+in\s+india\b/i;
+const RESTRICTED_LOCATION = /\b(?:remote only in|only available in|only open to (?:applicants|candidates) (?:in|from)|must (?:reside|live) in)\s+([^\n.;]+)/gi;
+const WORLDWIDE_LOCATION = /^(?:anywhere(?: in the world)?|worldwide|all countries|global|remote\s*[-–—,(:/]?\s*(?:worldwide|globally|global|anywhere(?: in the world)?|all countries)\)?|(?:worldwide|global)\s*[-–—,(:/]?\s*remote\)?)$/i;
+const WORLDWIDE_DESCRIPTION = /\bwork(?: remotely)?\s+from anywhere in the world\b|\b(?:role|position|job)\s+is\s+(?:fully\s+)?remote\s+(?:worldwide|globally|from anywhere in the world)\b|\bremote\s+(?:role|position|job)\s+(?:open|available)\s+to\s+(?:candidates|applicants)\s+worldwide\b/i;
+
+export function getReportedLocation(job) {
+  const location = String(job.location || "").trim();
+  const source = String(job.source || "");
+  if (!Object.hasOwn(job, "postedAt")) {
+    // Older adapters used search locations and a fabricated worldwide fallback.
+    if (/^(?:Freshersworld|Wellfound|Foundit|Shine|TimesJobs|Naukri|Indeed India)\b/i.test(source)) return "";
+    if (/^(?:Remotive|Himalayas|Jobicy|RemoteOK)$/i.test(source) && /^Remote \(Worldwide\)$/i.test(location)) return "";
+    if (/^InternDoor$/i.test(source)) return location.replace(/\s*\(India\)$/i, "");
+  }
+  return /^(?:remote\s*\/\s*)?unspecified$/i.test(location) ? "" : location;
+}
+
+function getLocationLabels(description = "") {
+  return [...(description || "").matchAll(/(?:^\s*(?:job\s+|work\s+|office\s+)?location\s*:\s*|\b(?:role|position|job|candidates?|applicants?)\s+(?:is|are|must be|may be|can be)\s+(?:based|located)\s+in\s+)([^\n.;]+)/gim)]
+    .map(match => match[1].trim()).join("; ");
+}
+
+function isIndiaCountry(country) {
+  return /^(?:IN|IND|India)$/i.test(String(country).trim());
+}
+
+export function isRemoteJob(job) {
+  const workplace = String(job.workplaceType || "");
+  const location = `${getReportedLocation(job)} ${getLocationLabels(job.description)}`;
+  if (/\b(?:hybrid|on[- ]?site|in[- ]office)\b/i.test(`${workplace} ${location}`)) return false;
+  return /\b(?:remote|work from home|wfh)\b/i.test(`${workplace} ${location}`) ||
+    WORLDWIDE_DESCRIPTION.test(job.description || "") ||
+    /\b(?:role|position|job)\s+is\s+(?:fully\s+)?remote\b|\bwork remotely from\b/i.test(job.description || "");
+}
+
+export function getIndiaEligibility(job) {
+  const location = getReportedLocation(job);
+  const labels = getLocationLabels(job.description);
+  const description = job.description || "";
+  const context = `${job.title || ""} ${location} ${description}`;
+  const restrictedPlaces = [...description.matchAll(RESTRICTED_LOCATION)].map(match => match[1]);
+  if (INDIA_EXCLUSION.test(context) || FOREIGN_RESTRICTION.test(context.replace(/[-–—]/g, " ")) ||
+    restrictedPlaces.some(place => FOREIGN_LOCATION.test(place) && !INDIA_LOCATION.test(place))) return "foreign-restricted";
+  if (labels && !INDIA_LOCATION.test(labels) && (FOREIGN_LOCATION.test(labels) || US_STATE.test(labels))) return "foreign-restricted";
+  if (Array.isArray(job.timezoneRestrictions) && job.timezoneRestrictions.length &&
+    !job.timezoneRestrictions.some(offset => Number(offset) === 5.5)) return "foreign-restricted";
+
+  const countries = Array.isArray(job.eligibleCountries) ? job.eligibleCountries.filter(Boolean) : [];
+  if (countries.length) return countries.some(isIndiaCountry) ? "india-explicit" : "foreign-restricted";
+  if (job.locationCountry) return isIndiaCountry(job.locationCountry) ? "india-explicit" : "foreign-restricted";
+
+  const places = [location, labels].filter(Boolean);
+  const hasIndia = places.some(place => INDIA_LOCATION.test(place) && !US_STATE.test(place.replace(/,\s*IN\s*$/i, "")) &&
+    (!FOREIGN_LOCATION.test(place) || /\bindia\b/i.test(place)));
+  if (hasIndia) return "india-explicit";
+  if (places.some(place => FOREIGN_LOCATION.test(place) || US_STATE.test(place))) return "foreign-restricted";
+  if (INDIA_REMOTE.test(description)) return "india-explicit";
+
+  if (isRemoteJob(job) && (places.some(place => WORLDWIDE_LOCATION.test(place)) || WORLDWIDE_DESCRIPTION.test(description))) {
+    return "global-remote";
+  }
+  return "ambiguous";
+}
+
+export function isLocationEligible(job) {
+  const eligibility = getIndiaEligibility(job);
+  return eligibility === "india-explicit" || eligibility === "global-remote";
+}
+
+export function isDelhiNCRLocation(job) {
+  return getIndiaEligibility(job) === "india-explicit" && NCR_LOCATION.test(`${getReportedLocation(job)} ${getLocationLabels(job.description)}`);
+}
+
+export function getEligibilityLabel(job) {
+  const eligibility = getIndiaEligibility(job);
+  if (eligibility === "global-remote") return "🌐 Worldwide remote";
+  if (eligibility === "foreign-restricted") return "❌ Outside India eligibility";
+  if (eligibility !== "india-explicit") return "⚠️ India eligibility unknown";
+  if (isDelhiNCRLocation(job)) return "📍 Delhi-NCR";
+  return isRemoteJob(job) ? "🇮🇳 Remote in India" : "🇮🇳 India";
+}
+
+export function isRemotePaidJob(job) {
+  return isRemoteJob(job) && getCompensation(job).status === "paid";
+}
+
 /**
  * Detect fake, scam, unpaid, pay-to-work, forum discussion, or fraudulent job listings
  */
@@ -329,11 +405,7 @@ export function isFakeJob(job) {
   const companyLower = (job.company || "").toLowerCase();
   const textLower = `${titleLower} ${descLower} ${companyLower}`;
 
-  // 0. Explicit unpaid flags
-  if (job.isPaid === false || job.paid_unpaid === "unpaid" || job.paid === false) {
-    return true;
-  }
-  if (job.stipend && (/(?:^|\b)(?:unpaid|0\s*\/|₹0|rs\.?\s*0|nil|none|free)(?:\b|$)/i.test(job.stipend))) {
+  if (getCompensation(job).status === "unpaid") {
     return true;
   }
 
@@ -366,32 +438,6 @@ export function isFakeJob(job) {
 }
 
 /**
- * Check if job is located in Noida, Gurgaon, Delhi (Delhi-NCR region)
- */
-export function isDelhiNCRLocation(job) {
-  const locLower = (job.location || "").toLowerCase();
-  const descLower = (job.description || "").toLowerCase();
-  const textLower = `${locLower} ${descLower}`;
-  return DELHI_NCR_MARKERS.some(m => textLower.includes(m));
-}
-
-/**
- * Check if job is Remote Paid (Remote location + explicitly not unpaid)
- */
-export function isRemotePaidJob(job) {
-  const locLower = (job.location || "").toLowerCase();
-  const descLower = (job.description || "").toLowerCase();
-  const textLower = `${job.title} ${locLower} ${descLower}`.toLowerCase();
-  
-  const isRemote = /remote|work from home|wfh|worldwide|anywhere|global/i.test(locLower) ||
-                   GLOBAL_REMOTE_MARKERS.some(m => textLower.includes(m));
-  
-  const isUnpaid = FAKE_AND_UNPAID_MARKERS.some(m => textLower.includes(m));
-
-  return isRemote && !isUnpaid;
-}
-
-/**
  * Check if a job title is tech-relevant (Fullstack/AI/Software) and fresher/intern level
  */
 export function matchesKeywords(job) {
@@ -401,8 +447,7 @@ export function matchesKeywords(job) {
   // 0a. STRICTLY REJECT any GitHub sources, GitHub links, or GitHub repo jobs
   const sourceLower = (job.source || "").toLowerCase();
   const linkLower = (job.link || "").toLowerCase();
-  const idLower = (job.id || "").toLowerCase();
-  if (sourceLower.includes("github") || linkLower.includes("github.com") || idLower.startsWith("gh-")) {
+  if (sourceLower.includes("github") || /(?:^|\.)github\.com$/i.test(URL.parse(linkLower)?.hostname || "")) {
     return false;
   }
 
@@ -465,58 +510,6 @@ export function matchesKeywords(job) {
 }
 
 /**
- * STRICT India-eligibility check.
- * Strictly guarantees jobs are located in India or are verified global remote accessible to India.
- */
-export function isLocationEligible(job) {
-  const locLower = (job.location || "").toLowerCase().trim();
-  const descLower = (job.description || "").toLowerCase();
-  const sourceLower = (job.source || "").toLowerCase();
-  const titleLower = (job.title || "").toLowerCase();
-  const textLower = `${titleLower} ${locLower} ${descLower}`;
-
-  // ── STEP 1: Instant REJECT if explicit foreign-only restriction in text ──
-  if (FOREIGN_ONLY_RESTRICTIONS.some(r => textLower.includes(r))) {
-    return false;
-  }
-
-  // ── STEP 2: Instant REJECT if location names foreign countries/cities/US states without India ──
-  const hasIndiaMarker = INDIA_LOCATION_MARKERS.some(m => locLower.includes(m) || titleLower.includes(m));
-  
-  if (!hasIndiaMarker) {
-    if (FOREIGN_COUNTRIES_AND_CITIES.some(f => locLower.includes(f))) {
-      return false;
-    }
-    // Check for US state abbreviation patterns like ", CA", ", NY", ", TX", " San Francisco, CA"
-    if (/,\s*(ca|ny|tx|wa|ma|il|fl|nc|ga|co|pa|va|oh|nj|mi|az|or|ut|md|dc|mo|mn|in|tn|wi|ct)\b/i.test(job.location || "")) {
-      return false;
-    }
-  }
-
-  // ── STEP 3: PASS if location or title explicitly contains India or Indian cities ──
-  if (hasIndiaMarker) {
-    return true;
-  }
-
-  // ── STEP 4: PASS if from trusted India-only platforms ──────────────────
-  if (INDIA_SOURCES.some(s => sourceLower.includes(s))) {
-    return true;
-  }
-
-  // ── STEP 5: PASS if explicitly verified Worldwide / Global Remote ──────
-  if (GLOBAL_REMOTE_MARKERS.some(m => locLower.includes(m) || textLower.includes(m))) {
-    // Ensure no foreign hints
-    const hasForeignHint = /\b(us|usa|united states|uk|canada|europe|eu|germany|france|australia)\b/i.test(locLower);
-    if (!hasForeignHint) {
-      return true;
-    }
-  }
-
-  // ── STEP 6: Default REJECT (drop anything non-India or ambiguous) ──────
-  return false;
-}
-
-/**
  * Ghost listing detection (stale/vague posts)
  */
 export function isGhostListing(job) {
@@ -527,16 +520,9 @@ export function isGhostListing(job) {
     return true; // Require basic description
   }
 
-  if (job.date) {
-    const postedDate = new Date(job.date);
-    if (!isNaN(postedDate.getTime())) {
-      const maxAgeDays = parseInt(process.env.MAX_JOB_AGE_DAYS || "14", 10);
-      const ageDays = (Date.now() - postedDate.getTime()) / (1000 * 60 * 60 * 24);
-      if (ageDays > maxAgeDays) {
-        return true;
-      }
-    }
-  }
+  const posting = getPostingTime(job);
+  const maxAgeDays = parseInt(process.env.MAX_JOB_AGE_DAYS || "14", 10);
+  if (posting && Date.now() - posting.timestamp > maxAgeDays * 86_400_000) return true;
 
   return false;
 }
@@ -584,12 +570,10 @@ export function isValidJobUrl(job) {
 }
 
 /**
- * Master filter: ghost check + fake/unpaid check + url check + keyword + location + company frequency cap
+ * Master eligibility filter. Delivery limits are applied after jobs enter the backlog.
  */
 export function filterJobs(jobs) {
-  const stats = { total: 0, ghosted: 0, fakeJobs: 0, invalidUrls: 0, notTech: 0, locationFail: 0, multiPostingSpam: 0, passed: 0 };
-  const companyCounts = new Map();
-  const MAX_JOBS_PER_COMPANY_PER_RUN = 2; // Cap max jobs from same employer per scrape batch
+  const stats = { total: 0, ghosted: 0, fakeJobs: 0, invalidUrls: 0, notTech: 0, locationFail: 0, passed: 0 };
 
   const result = jobs.filter(job => {
     stats.total++;
@@ -615,21 +599,10 @@ export function filterJobs(jobs) {
       return false;
     }
 
-    // High-Frequency Employer Anti-Spam Check
-    const normCompany = (job.company || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (normCompany && normCompany.length > 2) {
-      const count = (companyCounts.get(normCompany) || 0) + 1;
-      companyCounts.set(normCompany, count);
-      if (count > MAX_JOBS_PER_COMPANY_PER_RUN) {
-        stats.multiPostingSpam++;
-        return false;
-      }
-    }
-
     stats.passed++;
     return true;
   });
 
-  console.log(`[Filter Stats] Total: ${stats.total} | Ghost: ${stats.ghosted} | Invalid URLs: ${stats.invalidUrls} | 🚫 Fake/Unpaid/Seeker: ${stats.fakeJobs} | 📢 Multi-Posting Spam: ${stats.multiPostingSpam} | Not-Target-Tech/Senior/Non-Software: ${stats.notTech} | Location-Fail: ${stats.locationFail} | ✅ Passed: ${stats.passed}`);
+  console.log(`[Filter Stats] Total: ${stats.total} | Ghost: ${stats.ghosted} | Invalid URLs: ${stats.invalidUrls} | 🚫 Fake/Unpaid/Seeker: ${stats.fakeJobs} | Not-Target-Tech/Senior/Non-Software: ${stats.notTech} | Location-Fail: ${stats.locationFail} | ✅ Passed: ${stats.passed}`);
   return result;
 }

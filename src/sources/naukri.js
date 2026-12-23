@@ -1,3 +1,5 @@
+import { normalizeSourceDate } from "../job_facts.js";
+
 /**
  * Naukri.com RSS Fetcher (Optimized)
  * Uses Naukri's public RSS feeds with strict 7s timeout & parallel fetching
@@ -55,9 +57,9 @@ async function fetchFeed(feed, seen) {
         title,
         company: item.company || item.creator || "Naukri Employer",
         link,
-        location: feed.location || "India",
+        location: item.location || null,
         description: description.length > 50 ? description : `${title}. Found via Naukri RSS (${feed.label}).`,
-        date: item.pubDate ? new Date(item.pubDate).toISOString() : new Date().toISOString(),
+        postedAt: normalizeSourceDate(item.pubDate),
         source: `Naukri (${feed.label})`
       });
     }
