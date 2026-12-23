@@ -10,6 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Check bot deployment settings
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          if [[ -z "$MONGODB_URI" || -z "$DISCORD_WEBHOOK_URL" ]]; then
+            echo '::error::Set MONGODB_URI and DISCORD_WEBHOOK_URL in GitHub Actions secrets before running the bot.'
+            exit 1
+          fi
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
