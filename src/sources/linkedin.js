@@ -98,7 +98,7 @@ export const linkedInSources = SEARCH_QUERIES.map(query => ({
   name: "LinkedIn " + query.location + (query.remote ? " remote" : "") + " · " + query.keywords,
   provider: "LinkedIn",
   paginated: true,
-  timeoutMs: 75_000,
+  timeoutMs: 60_000,
   fn: ({ checkpoint, startedAt, emit, signal }) => pollPages({
     firstCursor: 0, checkpoint, startedAt, emit, signal, maxPages: pageBudget("LINKEDIN_MAX_PAGES", 4),
     fetchPage: start => fetchLinkedInPage(query, start, getLookbackSeconds(checkpoint, startedAt), signal)

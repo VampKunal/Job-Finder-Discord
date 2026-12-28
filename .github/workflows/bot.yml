@@ -2,11 +2,12 @@ name: Job Bot v2
 
 on:
   schedule:
-    - cron: "*/5 * * * *"         # Runs EVERY 5 MINUTES for near-instant job discovery
+    - cron: "2-59/5 * * * *"       # Best-effort fallback, offset from the top of the hour.
   workflow_dispatch:              # Allows manual run from GitHub UI anytime
 
 jobs:
   scrape:
+    if: github.event_name != 'schedule' || vars.JOB_BOT_ALWAYS_ON != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

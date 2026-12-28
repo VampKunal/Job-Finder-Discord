@@ -20,7 +20,7 @@ async function fetchSource(source, context, controller) {
   }
 }
 
-export async function runSourceCycle(sources, cycleName) {
+export async function runSourceCycle(sources, cycleName, { onSourcesSettled } = {}) {
   const pipeline = createPipelineRun(cycleName);
   await pipeline.submit([]);
   const paginated = sources.filter(source => source.paginated);
@@ -83,6 +83,7 @@ export async function runSourceCycle(sources, cycleName) {
     while (nextLinkedIn < linkedin.length) await attempt(linkedin[nextLinkedIn++]);
   });
   await Promise.all([...workers, ...sources.filter(source => source.provider !== "LinkedIn").map(attempt)]);
+  onSourcesSettled?.();
 
   const result = await pipeline.finish();
   if (internalErrors.length) throw internalErrors[0];
