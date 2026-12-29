@@ -27,7 +27,7 @@ globalThis.fetch = (...args) => respond(...args);
 const { default: Groq } = await import("groq-sdk");
 const { runSourceCycle } = await import("../src/source_cycle.js");
 const { createPipelineRun } = await import("../src/pipeline.js");
-const { scoreClearMatch } = await import("../src/score.js");
+const { evaluateHeuristicScoring, scoreClearMatch, scoreJobForCandidates } = await import("../src/score.js");
 const { getJobKeys } = await import("../src/job_identity.js");
 
 after(async () => {
@@ -150,4 +150,40 @@ test("persists confirmed latency and honors a single run budget across submissio
   assert.ok(row.webhookMs >= 0);
   assert.equal(row.scoringMethod, "heuristic");
   assert.equal(row.source, first.source);
+});
+
+test("rate-limited models cool down across jobs and resume after Retry-After", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 29) });
+  const models = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+  const calls = [];
+  let recovered = false;
+  t.mock.method(Groq.Chat.Completions.prototype, "create", async ({ model }) => {
+    calls.push(model);
+    if (!recovered) {
+      throw Object.assign(new Error("Rate limited"), {
+        status: 429,
+        headers: { "retry-after": "864" }
+      });
+    }
+    return { choices: [{ message: { content: JSON.stringify({
+      bestMatch: profile.name,
+      favoredReason: "AI evaluated the role",
+      candidates: [{ name: profile.name, score: 9 }]
+    }) } }] };
+  });
+
+  const job = listing("rate-limited", { title: "Software Engineer" });
+  const offlineScore = evaluateHeuristicScoring(job, [profile]);
+  assert.deepEqual(await scoreJobForCandidates(job, [profile]), offlineScore);
+  assert.deepEqual(calls, models);
+
+  t.mock.timers.tick(863_999);
+  assert.deepEqual(await scoreJobForCandidates(job, [profile]), offlineScore);
+  assert.deepEqual(calls, models);
+
+  recovered = true;
+  t.mock.timers.tick(1);
+  const aiScore = await scoreJobForCandidates(job, [profile]);
+  assert.equal(aiScore.favoredReason, "AI evaluated the role");
+  assert.deepEqual(calls, [...models, models[0]]);
 });

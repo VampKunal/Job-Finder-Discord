@@ -19,7 +19,7 @@ import { scrapeJobPageText } from "./page_scraper.js";
 
 let groq = null;
 if (process.env.GROQ_API_KEY) {
-  groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+  groq = new Groq({ apiKey: process.env.GROQ_API_KEY, maxRetries: 0 });
 }
 
 let gemini = null;
@@ -33,6 +33,18 @@ const GROQ_MODELS = [
   "openai/gpt-oss-120b",
   "qwen/qwen3.8-27b"
 ];
+const groqCooldowns = new Map();
+
+function groqRetryAt(error, now) {
+  const header = error.headers?.["retry-after"]?.trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return now + Math.max(1, seconds) * 1000;
+    const retryAt = Date.parse(header);
+    if (retryAt > now) return retryAt;
+  }
+  return now + 60_000;
+}
 
 // Unwanted field & weaker-fit titles to penalize in heuristic scoring
 const UNWANTED_ROLE_PATTERNS = /sales|business development|\bbde\b|\bbda\b|telesales|marketing|seo|content writer|copywriter|sysadmin|system admin|data analyst|data analytics|business analyst|bi analyst|power bi|tableau|it support|helpdesk|telecaller|telecalling|bpo|kpo|manual tester|qa tester|customer service|customer support|recruiter|talent acquisition|mobile developer|android developer|ios developer|flutter|react native|data engineer/i;
@@ -401,6 +413,7 @@ Respond ONLY with valid JSON:
 
   // Try active Groq models in order
   for (const modelId of GROQ_MODELS) {
+    if (groqCooldowns.get(modelId) > Date.now()) continue;
     try {
       const res = await groq.chat.completions.create(
         {
@@ -445,9 +458,16 @@ Respond ONLY with valid JSON:
         candidates: sanitizedCandidates
       };
     } catch (err) {
-      console.warn(`[Score] Groq model ${modelId} attempt failed for "${job.title}": ${err.message}`);
-      if (err.status === 429 || (err.message && err.message.includes("429")) || err.message.includes("Rate limit")) {
-        await new Promise(r => setTimeout(r, 1200));
+      if (err.status === 429) {
+        const now = Date.now();
+        const previousRetryAt = groqCooldowns.get(modelId) ?? 0;
+        const retryAt = Math.max(previousRetryAt, groqRetryAt(err, now));
+        groqCooldowns.set(modelId, retryAt);
+        if (previousRetryAt <= now) {
+          console.warn(`[Score] Groq model ${modelId} rate limited until ${new Date(retryAt).toISOString()}. Using available scoring fallbacks.`);
+        }
+      } else {
+        console.warn(`[Score] Groq model ${modelId} attempt failed for "${job.title}": ${err.message}`);
       }
     }
   }
